@@ -26,9 +26,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -46,7 +47,11 @@ data class Reading(
     val voltage: Double? = null, val current: Double? = null,
     val soc: Double? = null, val temperature: Double? = null,
     val humidity: Double? = null, val inaOk: Boolean = false,
+    val controls: Boolean = false, val loadOn: Boolean = false,
+    val servoSweeping: Boolean = false, val status: String = "",
 )
+
+private data class OutputCommand(val target: String, val on: Boolean)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,29 +65,47 @@ class MainActivity : ComponentActivity() {
             var connected by remember { mutableStateOf(false) }
             var refreshed by remember { mutableStateOf("") }
             var configured by remember { mutableStateOf(false) }
+            var lithium by remember { mutableStateOf(prefs.getBoolean("lithium", false)) }
+            var sending by remember { mutableStateOf(false) }
+            var commandError by remember { mutableStateOf("") }
+            val commands = remember(host) { Channel<OutputCommand>(1) }
 
             LaunchedEffect(host) {
+                connected = false
+                reading = Reading()
+                sending = false
+                commandError = ""
+                val address = host.trim().removePrefix("http://").removeSuffix("/")
                 while (isActive) {
-                    val address = host.trim().removePrefix("http://").removeSuffix("/")
                     if (address.isNotBlank()) {
                         val result = withContext(Dispatchers.IO) { fetchReading(address) }
                         if (result != null) {
                             reading = result
                             connected = true
                             refreshed = java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(java.util.Date())
-                        } else connected = false
+                        } else {
+                            connected = false
+                            reading = Reading()
+                        }
                     }
-                    delay(2000)
+                    val command = withTimeoutOrNull(2000) { commands.receive() }
+                    if (command != null) {
+                        val result = withContext(Dispatchers.IO) { fetchReading(address, command) }
+                        if (result != null) reading = result
+                        commandError = if (result == null) "Command could not be confirmed."
+                                       else ""
+                        sending = false
+                    }
                 }
             }
 
             val v = reading.voltage
-            val lowV = low.toDoubleOrNull() ?: 11.8
-            val highV = high.toDoubleOrNull() ?: 14.7
+            val lowV = if (lithium) 10.0 else low.toDoubleOrNull() ?: 11.8
+            val highV = if (lithium) 12.6 else high.toDoubleOrNull() ?: 14.7
             val alarm = if (v == null || !reading.inaOk) "Sensor unavailable" else when {
-                v < lowV -> "UNDER-VOLTAGE"
-                v > highV -> "OVER-VOLTAGE"
-                else -> "Battery is healthy"
+                (lithium && v <= lowV) || v < lowV -> "UNDER-VOLTAGE"
+                (lithium && v >= highV) || v > highV -> "OVER-VOLTAGE"
+                else -> "Voltage in range"
             }
             val statusColor = when (alarm) {
                 "UNDER-VOLTAGE", "OVER-VOLTAGE" -> Red
@@ -167,6 +190,49 @@ class MainActivity : ComponentActivity() {
                         }
 
                         item {
+                            Card {
+                                Column(Modifier.fillMaxWidth().padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Battery profile", fontWeight = FontWeight.SemiBold)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilterChip(!lithium, {
+                                            lithium = false
+                                            prefs.edit().putBoolean("lithium", false).apply()
+                                        }, label = { Text("12 V lead-acid") })
+                                        FilterChip(lithium, {
+                                            lithium = true
+                                            prefs.edit().putBoolean("lithium", true).apply()
+                                        }, label = { Text("3S Li-ion") })
+                                    }
+                                    Text("Profile changes the app's alerts. The ESP32 controls the cutoff.", fontSize = 12.sp)
+                                }
+                            }
+                        }
+
+                        item {
+                            Card {
+                                Column(Modifier.fillMaxWidth().padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Manual controls", fontWeight = FontWeight.SemiBold)
+                                    if (connected && reading.controls) {
+                                        OutputButtons("Load", reading.loadOn, !sending) { on ->
+                                            sending = commands.trySend(OutputCommand("load", on)).isSuccess
+                                        }
+                                        OutputButtons("Servo sweep", reading.servoSweeping, !sending) { on ->
+                                            sending = commands.trySend(OutputCommand("servo", on)).isSuccess
+                                        }
+                                        Text(reading.status, fontSize = 12.sp)
+                                        Text("ON requests require valid voltage. Servo sweep also requires the load to be enabled.", fontSize = 12.sp)
+                                    } else {
+                                        Text(if (connected) "Flash the VoltGuard3S control sketch to enable controls."
+                                             else "Connect to the ESP32 to use controls.", fontSize = 12.sp)
+                                    }
+                                    if (commandError.isNotEmpty()) Text(commandError, color = Red)
+                                }
+                            }
+                        }
+
+                        item {
                             Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color.White), elevation = CardDefaults.cardElevation(0.dp)) {
                                 Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -174,7 +240,7 @@ class MainActivity : ComponentActivity() {
                                         Text("ESP32 CONNECTION", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Ink, letterSpacing = .7.sp)
                                     }
                                     OutlinedTextField(host, { host = it }, label = { Text("ESP32 IP address") }, singleLine = true, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-                                    if (!configured) {
+                                    if (!configured && !lithium) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                             OutlinedTextField(low, { low = it }, label = { Text("Low V") }, singleLine = true, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                                             OutlinedTextField(high, { high = it }, label = { Text("High V") }, singleLine = true, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
@@ -191,9 +257,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        item {
-                            Text("12 V lead-acid preset · Confirm thresholds for your battery chemistry.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
-                        }
                     }
                 }
             }
@@ -212,18 +275,36 @@ private fun MetricCard(label: String, value: String, icon: androidx.compose.ui.g
     }
 }
 
-private fun fetchReading(host: String): Reading? {
+@Composable
+private fun OutputButtons(label: String, active: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
+    Column {
+        Text(if (active) "$label · ON" else "$label · OFF")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { change(false) }, enabled = enabled) { Text("OFF") }
+            Button(onClick = { change(true) }, enabled = enabled) { Text("ON") }
+        }
+    }
+}
+
+private fun fetchReading(host: String, command: OutputCommand? = null): Reading? {
     var connection: HttpURLConnection? = null
     return try {
-        connection = (URL("http://$host/api/status").openConnection() as HttpURLConnection).apply {
+        val path = if (command == null) "/api/status"
+                   else "/api/control?target=${command.target}&on=${if (command.on) 1 else 0}"
+        connection = (URL("http://$host$path").openConnection() as HttpURLConnection).apply {
             connectTimeout = 1800
             readTimeout = 1800
-            requestMethod = "GET"
+            instanceFollowRedirects = false
+            requestMethod = if (command == null) "GET" else "POST"
+            if (command != null) setRequestProperty("X-VoltGuard", "1")
         }
         if (connection.responseCode != 200) return null
         val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
         fun number(key: String): Double? = if (json.isNull(key)) null else json.optDouble(key).takeIf { it.isFinite() }
-        Reading(number("voltage"), number("current"), number("soc"), number("temperature"), number("humidity"), json.optBoolean("ina_ok", true))
+        Reading(number("voltage"), number("current"), number("soc"),
+            number("temperature"), number("humidity"), json.optBoolean("ina_ok", true),
+            json.optBoolean("controls"), json.optBoolean("relay2_on"),
+            json.optBoolean("servo_sweeping"), json.optString("status"))
     } catch (_: Exception) {
         null
     } finally {
