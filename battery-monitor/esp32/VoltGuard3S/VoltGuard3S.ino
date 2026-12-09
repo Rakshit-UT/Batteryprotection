@@ -12,8 +12,8 @@ constexpr int SDA_PIN = 21;
 constexpr int SCL_PIN = 22;
 constexpr int DHT_PIN = 4;
 constexpr int RELAY_1_PIN = 26;
-constexpr int RELAY_2_PIN = 14;
-constexpr int SERVO_PIN = 13;
+constexpr int RELAY_2_PIN = 27;
+constexpr int SERVO_PIN = 14;
 
 constexpr uint8_t INA_ADDRESS = 0x40;
 constexpr uint8_t OLED_ADDRESS = 0x3C;
@@ -188,6 +188,8 @@ void printReadings(Print& output) {
   printValue(output, "SOC est: ", soc, 0, "%");
   printValue(output, "Temp: ", temperature, 1, " C");
   printValue(output, "Humidity: ", humidity, 0, "%");
+  output.print("Servo: ");
+  output.println(!servoOK ? "PWM ERROR" : servoSweeping ? "SWEEP" : "PARK");
 }
 
 void sampleSensors() {
