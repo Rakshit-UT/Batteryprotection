@@ -214,19 +214,23 @@ class MainActivity : ComponentActivity() {
                                 Column(Modifier.fillMaxWidth().padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("Manual controls", fontWeight = FontWeight.SemiBold)
-                                    if (connected && reading.controls) {
-                                        OutputButtons("Load", reading.loadOn, !sending) { on ->
-                                            sending = commands.trySend(OutputCommand("load", on)).isSuccess
-                                        }
-                                        OutputButtons("Servo sweep", reading.servoSweeping, !sending) { on ->
-                                            sending = commands.trySend(OutputCommand("servo", on)).isSuccess
-                                        }
-                                        Text(reading.status, fontSize = 12.sp)
-                                        Text("ON requests require valid voltage. Servo sweep also requires the load to be enabled.", fontSize = 12.sp)
-                                    } else {
-                                        Text(if (connected) "Flash the VoltGuard3S control sketch to enable controls."
-                                             else "Connect to the ESP32 to use controls.", fontSize = 12.sp)
+                                    val controlsReady = connected && reading.controls
+                                    val controlsEnabled = controlsReady && !sending
+                                    OutputButtons("Load", reading.loadOn, controlsEnabled) { on ->
+                                        sending = commands.trySend(OutputCommand("load", on)).isSuccess
                                     }
+                                    OutputButtons("Servo sweep", reading.servoSweeping, controlsEnabled) { on ->
+                                        sending = commands.trySend(OutputCommand("servo", on)).isSuccess
+                                    }
+                                    Text(
+                                        when {
+                                            !connected -> "Connect to VoltGuard Wi-Fi and enter 192.168.4.1."
+                                            !reading.controls -> "Flash the updated VoltGuard3S sketch to enable these buttons."
+                                            sending -> "Sending command…"
+                                            else -> reading.status
+                                        },
+                                        fontSize = 12.sp,
+                                    )
                                     if (commandError.isNotEmpty()) Text(commandError, color = Red)
                                 }
                             }
