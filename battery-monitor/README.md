@@ -14,6 +14,15 @@ The starter configuration treats the measured battery as a **12 V lead-acid batt
 
 The JSON endpoint returns voltage in V, current in mA, SOC in percent, temperature in °C, humidity in percent, and an `ina_ok` boolean. This keeps the app independent of third-party services.
 
+## 3S lithium-ion and manual controls
+
+Flash `esp32/VoltGuard3S/VoltGuard3S.ino`, join the ESP32's VoltGuard Wi-Fi,
+and enter `192.168.4.1` in the app. Choose **3S Li-ion** for 10.0 V and
+12.6 V app alerts. The firmware controls the actual cutoff. Both relay
+outputs follow Load ON/OFF. The servo sweeps only when both Load and Servo
+are enabled and the pack has passed the firmware checks. Manual requests
+reset to automatic operation when the ESP32 restarts.
+
 ## Build the APK
 
 The GitHub Actions workflow builds a debug APK on every push and when run manually. Open the repository's **Actions** tab, select **Build Android APK**, and open the newest successful run. Download the `VoltGuard-debug-apk` artifact from that run. The artifact is a debug-signed APK suitable for direct installation; it is not a Play Store release.
